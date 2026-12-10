@@ -60,10 +60,6 @@ export function PopupApp() {
       const tab = await getActiveTab();
       const url = tab?.url || '';
       if (!tab?.id || (!/^https?:\/\//.test(url) && !/^file:\/\//.test(url))) {
-        setNotice({
-          type: 'info',
-          text: '请先打开任意网页（如 1688、Amazon、Shopee、Temu 或 http://localhost:4173）再使用翻译功能。',
-        });
         return;
       }
 
@@ -78,7 +74,7 @@ export function PopupApp() {
         if (url.startsWith('file://')) {
           setNotice({
             type: 'warn',
-            text: '当前是本地 file:// 文件：请改用 http://localhost:4173 打开，或在 chrome://extensions 中开启本插件的「允许访问文件网址」。',
+            text: '当前是本地 file:// 文件：请在扩展详情页开启「允许访问文件网址」后再试。',
           });
         } else {
           setNotice({
@@ -115,8 +111,10 @@ export function PopupApp() {
       if (tab.url?.startsWith('file://')) {
         setNotice({
           type: 'warn',
-          text: '当前是本地 file:// 页面，请访问 http://localhost:4173，或在扩展详情页开启「允许访问文件网址」。',
+          text: '当前是本地 file:// 页面，请在扩展详情页开启「允许访问文件网址」后再试。',
         });
+      } else if (!/^https?:\/\//.test(tab.url || '')) {
+        setNotice({ type: 'warn', text: '当前浏览器内置页不支持此功能，请切换到普通网页后再试。' });
       } else {
         setNotice({ type: 'warn', text: '无法连接到当前页面，请刷新网页后再试。' });
       }
@@ -143,8 +141,10 @@ export function PopupApp() {
       if (tab.url?.startsWith('file://')) {
         setNotice({
           type: 'warn',
-          text: '当前是本地 file:// 页面，请访问 http://localhost:4173，或在扩展详情页开启「允许访问文件网址」。',
+          text: '当前是本地 file:// 页面，请在扩展详情页开启「允许访问文件网址」后再试。',
         });
+      } else if (!/^https?:\/\//.test(tab.url || '')) {
+        setNotice({ type: 'warn', text: '当前浏览器内置页不支持此功能，请切换到普通网页后再试。' });
       } else {
         setNotice({ type: 'warn', text: '无法连接到当前页面，请刷新网页后再试。' });
       }
