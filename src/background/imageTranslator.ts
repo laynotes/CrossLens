@@ -7,7 +7,8 @@ import type {
   ImageTranslationResult,
 } from '../shared/types';
 import { fetchImageAsDataUrl } from './imageFetcher';
-import { extractJsonFromText, normalizeBaseUrl, translateTexts } from './textTranslator';
+import { md5, md5Bytes } from './md5';
+import { translateTexts } from './textTranslator';
 
 const MAX_IMAGE_CACHE = 80;
 const imageCache = new Map<string, ImageTranslationResult>();
@@ -23,89 +24,6 @@ function setImageCache(key: string, value: ImageTranslationResult): void {
 function clamp01(v: number): number {
   if (!Number.isFinite(v)) return 0;
   return Math.round(Math.max(0, Math.min(1, v)) * 1e6) / 1e6;
-}
-
-/**
- * Supports either:
- * - [ymin, xmin, ymax, xmax] in 0..1000 scale (Gemini / Qwen-VL convention) or 0..1 scale
- * - { x, y, w, h } in 0..1 or 0..1000 scale
- */
-export function normalizeBbox(raw: unknown): BoundingBox | undefined {
-  if (Array.isArray(raw) && raw.length === 4 && raw.every((n) => typeof n === 'number')) {
-    const [a, b, c, d] = raw as [number, number, number, number];
-    const maxVal = Math.max(a, b, c, d);
-    const scale = maxVal > 1.5 ? 1000 : 1;
-    const ymin = clamp01(a / scale);
-    const xmin = clamp01(b / scale);
-    const ymax = clamp01(c / scale);
-    const xmax = clamp01(d / scale);
-    const w = clamp01(xmax - xmin);
-    const h = clamp01(ymax - ymin);
-    if (w > 0.005 && h > 0.005) {
-      return { x: xmin, y: ymin, w, h };
-    }
-    return undefined;
-  }
-
-  if (raw && typeof raw === 'object') {
-    const obj = raw as Record<string, unknown>;
-    if (
-      typeof obj.x === 'number' &&
-      typeof obj.y === 'number' &&
-      typeof obj.w === 'number' &&
-      typeof obj.h === 'number'
-    ) {
-      const maxVal = Math.max(obj.x, obj.y, obj.w, obj.h);
-      const scale = maxVal > 1.5 ? 1000 : 1;
-      const x = clamp01(obj.x / scale);
-      const y = clamp01(obj.y / scale);
-      const w = clamp01(obj.w / scale);
-      const h = clamp01(obj.h / scale);
-      if (w > 0.005 && h > 0.005) {
-        return { x, y, w, h };
-      }
-    }
-  }
-
-  return undefined;
-}
-
-export function parseVlmJsonResponse(rawText: string): {
-  summary?: string;
-  blocks: ImageTextBlock[];
-} {
-  const parsed = extractJsonFromText(rawText) as {
-    summary?: unknown;
-    items?: unknown[];
-    blocks?: unknown[];
-  };
-
-  const rawItems = Array.isArray(parsed?.items)
-    ? parsed.items
-    : Array.isArray(parsed?.blocks)
-      ? parsed.blocks
-      : [];
-
-  const blocks: ImageTextBlock[] = [];
-  for (const entry of rawItems) {
-    if (!entry || typeof entry !== 'object') continue;
-    const item = entry as Record<string, unknown>;
-    const original = typeof item.original === 'string' ? item.original.trim() : '';
-    const translated = typeof item.translated === 'string' ? item.translated.trim() : '';
-    if (!original && !translated) continue;
-
-    blocks.push({
-      original: original || translated,
-      translated: translated || original,
-      category: typeof item.category === 'string' ? item.category.trim() : undefined,
-      bbox: normalizeBbox(item.bbox),
-    });
-  }
-
-  return {
-    summary: typeof parsed?.summary === 'string' ? parsed.summary.trim() : undefined,
-    blocks,
-  };
 }
 
 export interface OcrSpaceWord {
@@ -140,7 +58,6 @@ export function parseOcrSpaceOverlay(
   const lines = parsedResult.TextOverlay?.Lines ?? [];
   const extracted: Array<{ text: string; bbox?: BoundingBox }> = [];
 
-  // Determine effective bounds if caller didn't supply natural dimensions
   let maxX = imgWidth && imgWidth > 0 ? imgWidth : 0;
   let maxY = imgHeight && imgHeight > 0 ? imgHeight : 0;
 
@@ -191,7 +108,6 @@ export function parseOcrSpaceOverlay(
     extracted.push({ text, bbox });
   }
 
-  // Fallback to raw ParsedText lines if overlay wasn't returned
   if (extracted.length === 0 && parsedResult.ParsedText) {
     const fallbackLines = parsedResult.ParsedText.split(/\r?\n/)
       .map((s) => s.trim())
@@ -223,13 +139,8 @@ async function callOcrSpaceOnce(
   form.append('scale', 'true');
   form.append('OCREngine', ocrEngine);
 
-  // Engine 2 supports 'auto' for Western languages; Engine 1 requires explicit language code
   if (language === 'auto') {
-    if (ocrEngine === '2') {
-      form.append('language', 'auto');
-    } else {
-      form.append('language', 'eng');
-    }
+    form.append('language', ocrEngine === '2' ? 'auto' : 'eng');
   } else {
     form.append('language', language);
   }
@@ -274,12 +185,11 @@ async function translateImageWithOcrSpace(
   const approxBytes = estimateBase64Bytes(dataUrl);
   if (approxBytes > 1020 * 1024) {
     throw new Error(
-      `图片压缩后仍约 ${Math.round(approxBytes / 1024)}KB，超过 OCR.space 免费版 1MB 限制，建议切换为视觉大模型引擎`
+      `图片压缩后仍约 ${Math.round(approxBytes / 1024)}KB，超过 OCR.space 免费版 1MB 限制，建议切换为百度图片翻译`
     );
   }
 
   const lang = settings.ocrSpaceLanguage || 'auto';
-  // Engine 1 supports jpn/kor/ara reliably; Engine 2 is better for auto/eng/chs/cht/numbers
   const primaryEngine: '1' | '2' =
     lang === 'jpn' || lang === 'kor' || lang === 'ara' ? '1' : '2';
 
@@ -290,7 +200,6 @@ async function translateImageWithOcrSpace(
     extracted = parseOcrSpaceOverlay(res.parsedResults[0], naturalWidth, naturalHeight);
   }
 
-  // Fallback to the alternate engine if primary failed or found nothing
   if (extracted.length === 0) {
     const fallbackEngine: '1' | '2' = primaryEngine === '2' ? '1' : '2';
     const retry = await callOcrSpaceOnce(dataUrl, apiKey, lang, fallbackEngine);
@@ -303,7 +212,7 @@ async function translateImageWithOcrSpace(
   if (extracted.length === 0) {
     const hint = res.errorMessage
       ? `（OCR.space 提示：${res.errorMessage}）`
-      : '（若为中文/日文/韩文图片，请在设置页将 OCR 语言设为对应语种，或改用视觉大模型）';
+      : '（若为中文/日文/韩文图片，请在设置页将 OCR 语言设为对应语种，或改用百度图片翻译）';
     return {
       engine: 'ocr-space',
       blocks: [],
@@ -312,10 +221,17 @@ async function translateImageWithOcrSpace(
   }
 
   const originals = extracted.map((item) => item.text);
-  const translatedList = await translateTexts(originals, settings, {
-    sourceLang: 'auto',
-    targetLang,
-  });
+  let translatedList: string[] = originals;
+  let pendingLocalTranslate = false;
+
+  if (settings.textEngine === 'chrome-local') {
+    pendingLocalTranslate = true;
+  } else {
+    translatedList = await translateTexts(originals, settings, {
+      sourceLang: 'auto',
+      targetLang,
+    });
+  }
 
   const blocks: ImageTextBlock[] = extracted.map((item, idx) => ({
     original: item.text,
@@ -326,6 +242,7 @@ async function translateImageWithOcrSpace(
   return {
     engine: 'ocr-space',
     blocks,
+    pendingLocalTranslate,
     warning:
       apiKey === 'helloworld'
         ? '当前使用 OCR.space 公共测试 Key，建议在设置页免费申请个人 Key（每月 25,000 次免费额度）'
@@ -333,77 +250,187 @@ async function translateImageWithOcrSpace(
   };
 }
 
-async function translateImageWithVlm(
-  dataUrl: string,
-  settings: ExtensionSettings,
-  targetLang: string
-): Promise<ImageTranslationResult> {
-  const config = settings.vlmConfig;
-  if (!config.apiKey.trim()) {
-    throw new Error('请先在设置页填写视觉大模型 API Key（或切换为免费 OCR.space 引擎）');
+export interface BaiduPicContentItem {
+  src?: string;
+  dst?: string;
+  rect?: string;
+}
+
+export interface BaiduPicApiResponse {
+  error_code?: string | number;
+  error_msg?: string;
+  data?: {
+    from?: string;
+    to?: string;
+    content?: BaiduPicContentItem[];
+    sumSrc?: string;
+    sumDst?: string;
+    pasteImg?: string;
+  };
+}
+
+export function parseBaiduPictureResponse(
+  json: BaiduPicApiResponse,
+  imgWidth?: number,
+  imgHeight?: number
+): { blocks: ImageTextBlock[]; translatedImageDataUrl?: string; summary?: string } {
+  const content = json.data?.content ?? [];
+  const blocks: ImageTextBlock[] = [];
+
+  for (const item of content) {
+    const original = (item.src ?? '').trim();
+    const translated = (item.dst ?? '').trim();
+    if (!original && !translated) continue;
+
+    let bbox: BoundingBox | undefined;
+    if (item.rect && imgWidth && imgHeight && imgWidth > 0 && imgHeight > 0) {
+      const nums = item.rect
+        .trim()
+        .split(/\s+/)
+        .map((n) => Number(n));
+      if (nums.length === 4 && nums.every((n) => Number.isFinite(n))) {
+        const [left, top, width, height] = nums;
+        if (width > 0 && height > 0) {
+          bbox = {
+            x: clamp01(left / imgWidth),
+            y: clamp01(top / imgHeight),
+            w: clamp01(width / imgWidth),
+            h: clamp01(height / imgHeight),
+          };
+        }
+      }
+    }
+
+    blocks.push({
+      original: original || translated,
+      translated: translated || original,
+      bbox,
+    });
   }
 
-  const targetMeta = getLanguageMeta(targetLang);
-  const endpoint = `${normalizeBaseUrl(config.baseUrl)}/chat/completions`;
+  let translatedImageDataUrl: string | undefined;
+  const rawPaste = json.data?.pasteImg?.trim();
+  if (rawPaste) {
+    translatedImageDataUrl = rawPaste.startsWith('data:image/')
+      ? rawPaste
+      : `data:image/jpeg;base64,${rawPaste}`;
+  }
 
-  const prompt = [
-    `You are a cross-border e-commerce image OCR and translation assistant.`,
-    `Inspect the product image, extract every readable text block (title, selling points, specifications, dimensions, labels, ingredients, warnings), and translate each block accurately into ${targetMeta.englishName} (${targetMeta.label}).`,
-    `Return ONLY valid JSON with this exact schema:`,
-    `{`,
-    `  "summary": "One short sentence summarizing what this product image shows in ${targetMeta.label}",`,
-    `  "items": [`,
-    `    {`,
-    `      "original": "original text on image",`,
-    `      "translated": "translated text in ${targetMeta.label}",`,
-    `      "category": "卖点|参数|尺码|标题|标签|说明",`,
-    `      "bbox": [ymin, xmin, ymax, xmax]`,
-    `    }`,
-    `  ]`,
-    `}`,
-    `Rules:`,
-    `- bbox coordinates MUST be integers in 0..1000 normalized to image height/width (if unsure of exact location, omit bbox).`,
-    `- Keep brand names, SKU/model codes, units, and prices accurate.`,
-    `- Merge closely connected lines belonging to the same callout badge into a single item.`,
-    `- If there is no readable text in the image, return {"summary": "", "items": []}.`,
-  ].join('\n');
+  const summary =
+    blocks.length > 0
+      ? `百度图片翻译完成：已识别并重绘 ${blocks.length} 处图片文案。`
+      : undefined;
 
-  const resp = await fetch(endpoint, {
+  return { blocks, translatedImageDataUrl, summary };
+}
+
+function dataUrlToBinary(dataUrl: string): { bytes: Uint8Array; mime: string; ext: string } {
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  const mime = match ? match[1] : 'image/jpeg';
+  const b64 = match ? match[2] : dataUrl;
+  const binaryStr = atob(b64);
+  const bytes = new Uint8Array(binaryStr.length);
+  for (let i = 0; i < binaryStr.length; i++) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+  const ext = mime.includes('png') ? 'png' : 'jpg';
+  return { bytes, mime, ext };
+}
+
+const BAIDU_PIC_ERROR_MAP: Record<string, string> = {
+  '52001': '百度图片翻译请求超时，请重试',
+  '52002': '百度图片翻译系统错误，请稍后重试',
+  '52003': '未授权用户：请检查百度翻译 APP ID 是否正确',
+  '54001': '签名错误：请检查百度翻译密钥 (Secret Key) 是否正确',
+  '54003': '访问频率受限 (QPS)，请稍等 1 秒重试',
+  '54004': '百度翻译账户余额不足或图片翻译免费额度已用完',
+  '58002': '尚未开通「图片翻译」服务：请前往百度翻译控制台开通图片翻译 API（复用同一个 APP ID）',
+  '69001': '图片上传或格式异常',
+  '69002': '图片文字识别失败，请换清晰一点的图片重试',
+  '69003': '图片内容识别失败',
+  '69004': '图片中未识别到可翻译文字',
+  '69005': '图片体积超过百度限制（4MB）',
+  '69006': '不支持该图片格式（仅支持 JPG/PNG）',
+};
+
+async function translateImageWithBaiduPic(
+  dataUrl: string,
+  settings: ExtensionSettings,
+  targetLang: string,
+  naturalWidth?: number,
+  naturalHeight?: number
+): Promise<ImageTranslationResult> {
+  const appId = settings.baiduConfig.appId.trim();
+  const secretKey = settings.baiduConfig.secretKey.trim();
+  if (!appId || !secretKey) {
+    throw new Error('请先在设置页填写百度翻译的 APP ID 和密钥（文字翻译与图片翻译共用同一套密钥）');
+  }
+
+  const { bytes, mime, ext } = dataUrlToBinary(dataUrl);
+  if (bytes.length > 3.9 * 1024 * 1024) {
+    throw new Error('图片体积超过百度图片翻译 4MB 限制');
+  }
+
+  const from = getLanguageMeta(settings.sourceLang).baiduCode;
+  const to = getLanguageMeta(targetLang).baiduCode;
+  const salt = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  const cuid = 'APICUID';
+  const mac = 'mac';
+  const version = '3';
+  const imageMd5 = md5Bytes(bytes);
+  const sign = md5(appId + imageMd5 + salt + cuid + mac + secretKey);
+
+  const form = new FormData();
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
+  form.append('image', blob, `image.${ext}`);
+  form.append('from', from);
+  form.append('to', to);
+  form.append('appid', appId);
+  form.append('salt', salt);
+  form.append('cuid', cuid);
+  form.append('mac', mac);
+  form.append('version', version);
+  form.append('paste', '1');
+  form.append('sign', sign);
+
+  const resp = await fetch('https://fanyi-api.baidu.com/api/trans/sdk/picture', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${config.apiKey.trim()}`,
-    },
-    body: JSON.stringify({
-      model: config.model.trim(),
-      temperature: 0.1,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: prompt },
-            { type: 'image_url', image_url: { url: dataUrl } },
-          ],
-        },
-      ],
-    }),
+    body: form,
   });
 
   if (!resp.ok) {
-    const errText = await resp.text().catch(() => '');
-    throw new Error(`视觉大模型请求失败 (${resp.status}): ${errText.slice(0, 220)}`);
+    throw new Error(`百度图片翻译 HTTP 请求失败 (${resp.status})`);
   }
 
-  const json = (await resp.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = json.choices?.[0]?.message?.content ?? '';
-  const { summary, blocks } = parseVlmJsonResponse(content);
+  const json = (await resp.json()) as BaiduPicApiResponse;
+  const code = String(json.error_code ?? '0');
+
+  if (code === '69004') {
+    return {
+      engine: 'baidu-pic',
+      blocks: [],
+      warning: '百度图片翻译未在图片中识别到可读文字',
+    };
+  }
+
+  if (code !== '0') {
+    throw new Error(
+      BAIDU_PIC_ERROR_MAP[code] ||
+        `百度图片翻译错误 (${code}): ${json.error_msg || '未知错误'}`
+    );
+  }
+
+  const { blocks, translatedImageDataUrl, summary } = parseBaiduPictureResponse(
+    json,
+    naturalWidth,
+    naturalHeight
+  );
 
   return {
-    engine: 'vlm',
-    summary,
+    engine: 'baidu-pic',
     blocks,
+    translatedImageDataUrl,
+    summary,
     warning: blocks.length === 0 ? '未在图片中识别到可读文字' : undefined,
   };
 }
@@ -441,9 +468,21 @@ export async function translateImage(params: {
   }
 
   const result =
-    engine === 'vlm'
-      ? await translateImageWithVlm(dataUrl, settings, targetLang)
-      : await translateImageWithOcrSpace(dataUrl, settings, targetLang, naturalWidth, naturalHeight);
+    engine === 'baidu-pic'
+      ? await translateImageWithBaiduPic(
+          dataUrl,
+          settings,
+          targetLang,
+          naturalWidth,
+          naturalHeight
+        )
+      : await translateImageWithOcrSpace(
+          dataUrl,
+          settings,
+          targetLang,
+          naturalWidth,
+          naturalHeight
+        );
 
   result.imageUrl = imageUrl;
 

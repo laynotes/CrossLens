@@ -161,8 +161,9 @@ export function PopupApp() {
     });
   }
 
-  const needsVlmKey = settings.imageEngine === 'vlm' && !settings.vlmConfig.apiKey.trim();
-  const needsLlmKey = settings.textEngine === 'llm' && !settings.llmConfig.apiKey.trim();
+  const needsBaiduKey =
+    (settings.textEngine === 'baidu' || settings.imageEngine === 'baidu-pic') &&
+    (!settings.baiduConfig.appId.trim() || !settings.baiduConfig.secretKey.trim());
 
   return (
     <div className="popup-shell">
@@ -189,9 +190,9 @@ export function PopupApp() {
       <main className="popup-body">
         {notice && <div className={`status-banner ${notice.type}`}>{notice.text}</div>}
 
-        {(needsVlmKey || needsLlmKey) && (
+        {needsBaiduKey && (
           <div className="status-banner warn">
-            当前引擎需要配置 API Key，请点右上角「设置」填写，或切回免费引擎。
+            当前选择了百度引擎，请点右上角「设置」填写百度 APP ID 和密钥，或切换为免费引擎。
           </div>
         )}
 
@@ -280,8 +281,9 @@ export function PopupApp() {
                 value={settings.textEngine}
                 onChange={(e) => void patchSettings({ textEngine: e.target.value as TextEngine })}
               >
+                <option value="chrome-local">Chrome 本地离线（免外网）</option>
                 <option value="google-free">Google 免费</option>
-                <option value="llm">大模型 API</option>
+                <option value="baidu">百度翻译（国内直连）</option>
               </select>
             </div>
             <div>
@@ -292,7 +294,7 @@ export function PopupApp() {
                 onChange={(e) => void patchSettings({ imageEngine: e.target.value as ImageEngine })}
               >
                 <option value="ocr-space">OCR.space 免费</option>
-                <option value="vlm">视觉大模型 VLM</option>
+                <option value="baidu-pic">百度图片翻译（国内直连）</option>
               </select>
             </div>
           </div>

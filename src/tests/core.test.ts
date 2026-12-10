@@ -1,27 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
-  normalizeBbox,
+  parseBaiduPictureResponse,
   parseOcrSpaceOverlay,
-  parseVlmJsonResponse,
 } from '../background/imageTranslator';
+import { md5, md5Bytes } from '../background/md5';
 import {
   chunkTextsByCharLimit,
-  extractJsonFromText,
   parseGoogleBatchResponse,
 } from '../background/textTranslator';
 import { shouldTranslateText } from '../content/domFilter';
-
-describe('extractJsonFromText', () => {
-  it('parses fenced markdown JSON from VLM/LLM responses', () => {
-    const raw = '```json\n{"translations": ["防水蓝牙耳机", "包邮"]}\n```';
-    expect(extractJsonFromText(raw)).toEqual({ translations: ['防水蓝牙耳机', '包邮'] });
-  });
-
-  it('extracts JSON embedded in conversational prose', () => {
-    const raw = 'Here is the result:\n{"summary":"商品卖点","items":[]}\nDone.';
-    expect(extractJsonFromText(raw)).toEqual({ summary: '商品卖点', items: [] });
-  });
-});
+import { guessSourceLanguageHeuristic } from '../shared/chromeLocalTranslator';
 
 describe('chunkTextsByCharLimit', () => {
   it('splits items respecting both maxChars and maxItems', () => {
@@ -47,37 +35,6 @@ describe('parseGoogleBatchResponse', () => {
     expect(parseGoogleBatchResponse(['你好', '包邮'], 2)).toEqual(['你好', '包邮']);
     expect(parseGoogleBatchResponse(['你好', 'en'], 1)).toEqual(['你好']);
     expect(parseGoogleBatchResponse('你好', 1)).toEqual(['你好']);
-  });
-});
-
-describe('normalizeBbox & parseVlmJsonResponse', () => {
-  it('normalizes [ymin, xmin, ymax, xmax] in 0..1000 scale to {x, y, w, h}', () => {
-    const bbox = normalizeBbox([100, 200, 300, 800]);
-    expect(bbox).toEqual({ x: 0.2, y: 0.1, w: 0.6, h: 0.2 });
-  });
-
-  it('parses VLM response with mixed bbox formats and missing boxes', () => {
-    const raw = JSON.stringify({
-      summary: '蓝牙耳机防水宣传图',
-      items: [
-        {
-          original: 'IPX7 Waterproof',
-          translated: 'IPX7 级防水',
-          category: '卖点',
-          bbox: [50, 100, 200, 600],
-        },
-        {
-          original: '30H Playtime',
-          translated: '30小时续航',
-          category: '参数',
-        },
-      ],
-    });
-    const parsed = parseVlmJsonResponse(raw);
-    expect(parsed.summary).toBe('蓝牙耳机防水宣传图');
-    expect(parsed.blocks).toHaveLength(2);
-    expect(parsed.blocks[0].bbox).toEqual({ x: 0.1, y: 0.05, w: 0.5, h: 0.15 });
-    expect(parsed.blocks[1].bbox).toBeUndefined();
   });
 });
 
@@ -130,5 +87,47 @@ describe('shouldTranslateText', () => {
     expect(shouldTranslateText('Waterproof Wireless Earbuds')).toBe(true);
     expect(shouldTranslateText('跨境爆款加厚防水收纳袋')).toBe(true);
     expect(shouldTranslateText('送料無料')).toBe(true);
+  });
+});
+
+describe('md5 (Baidu Translate signature)', () => {
+  it('matches standard RFC 1321 vectors and Baidu official example', () => {
+    expect(md5('')).toBe('d41d8cd98f00b204e9800998ecf8427e');
+    expect(md5('hello')).toBe('5d41402abc4b2a76b9719d911017c592');
+    expect(md5('2015063000000001apple143566028812345678')).toBe('f89f9594663708c1605f3d736d01d2d4');
+    expect(md5('苹果')).toBe('e6803e21b9c61f9ab3d04088638cecd2');
+    expect(md5Bytes(new TextEncoder().encode('hello'))).toBe('5d41402abc4b2a76b9719d911017c592');
+  });
+});
+
+describe('parseBaiduPictureResponse', () => {
+  it('extracts normalized bounding boxes and pasted translated image dataUrl', () => {
+    const parsed = parseBaiduPictureResponse(
+      {
+        error_code: '0',
+        data: {
+          content: [
+            { src: 'FLASH SALE', dst: '限时抢购', rect: '40 20 200 40' },
+            { src: 'IPX7 Waterproof', dst: 'IPX7级防水', rect: '80 100 240 50' },
+          ],
+          pasteImg: 'AAAA',
+        },
+      },
+      400,
+      200
+    );
+
+    expect(parsed.blocks).toHaveLength(2);
+    expect(parsed.blocks[0].bbox).toEqual({ x: 0.1, y: 0.1, w: 0.5, h: 0.2 });
+    expect(parsed.translatedImageDataUrl).toBe('data:image/jpeg;base64,AAAA');
+  });
+});
+
+describe('guessSourceLanguageHeuristic', () => {
+  it('detects script families for Chrome local offline translator', () => {
+    expect(guessSourceLanguageHeuristic('Waterproof Earbuds', 'zh')).toBe('en');
+    expect(guessSourceLanguageHeuristic('跨境爆款蓝牙耳机', 'en')).toBe('zh');
+    expect(guessSourceLanguageHeuristic('送料無料 ワイヤレス', 'zh')).toBe('ja');
+    expect(guessSourceLanguageHeuristic('무선 이어폰', 'zh')).toBe('ko');
   });
 });

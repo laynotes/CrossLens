@@ -1,5 +1,7 @@
+import { translateTextsChromeLocal } from '../shared/chromeLocalTranslator';
 import { getLanguageMeta } from '../shared/languages';
-import type { ExtensionSettings, OpenAICompatConfig, TextEngine } from '../shared/types';
+import type { BaiduTranslateConfig, ExtensionSettings, TextEngine } from '../shared/types';
+import { md5 } from './md5';
 
 const MAX_CACHE_SIZE = 3000;
 const translationCache = new Map<string, string>();
@@ -14,37 +16,6 @@ function setCache(key: string, value: string): void {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-export function extractJsonFromText(raw: string): unknown {
-  const trimmed = raw.trim();
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-    if (fenceMatch) {
-      try {
-        return JSON.parse(fenceMatch[1].trim());
-      } catch {
-        // continue
-      }
-    }
-    const objStart = trimmed.indexOf('{');
-    const objEnd = trimmed.lastIndexOf('}');
-    if (objStart !== -1 && objEnd > objStart) {
-      try {
-        return JSON.parse(trimmed.slice(objStart, objEnd + 1));
-      } catch {
-        // continue
-      }
-    }
-    const arrStart = trimmed.indexOf('[');
-    const arrEnd = trimmed.lastIndexOf(']');
-    if (arrStart !== -1 && arrEnd > arrStart) {
-      return JSON.parse(trimmed.slice(arrStart, arrEnd + 1));
-    }
-    throw new Error('模型返回的内容无法解析为 JSON');
-  }
 }
 
 export function chunkTextsByCharLimit(texts: string[], maxChars: number, maxItems: number): string[][] {
@@ -83,7 +54,6 @@ export function parseGoogleBatchResponse(data: unknown, expectedLen: number): st
   }
   if (!Array.isArray(data)) return null;
 
-  // Case: single q returned as ["translated", "en"]
   if (
     expectedLen === 1 &&
     data.length === 2 &&
@@ -111,13 +81,12 @@ export function parseGoogleBatchResponse(data: unknown, expectedLen: number): st
 async function fetchWithRateLimitError(url: string, init: RequestInit): Promise<Response> {
   let resp = await fetch(url, init);
   if (resp.status === 429) {
-    // One polite retry after brief backoff
     await sleep(1500);
     resp = await fetch(url, init);
   }
   if (resp.status === 429) {
     throw new Error(
-      'Google 翻译限流 (429)：当前网络/代理 IP 请求过频，请稍后重试、切换代理节点，或在设置页改用大模型 API'
+      'Google 翻译限流 (429)：当前网络/代理 IP 请求过频，请稍后重试、切换代理节点，或改用 Chrome 本地离线翻译 / 百度翻译'
     );
   }
   if (!resp.ok) {
@@ -126,7 +95,7 @@ async function fetchWithRateLimitError(url: string, init: RequestInit): Promise<
   const contentType = resp.headers.get('content-type') || '';
   if (contentType.includes('text/html')) {
     throw new Error(
-      'Google 翻译被当前出口 IP 触发验证拦截，请更换代理节点或稍后重试，也可在设置页改用大模型 API'
+      'Google 翻译被当前出口 IP 触发验证拦截，请更换代理节点或改用 Chrome 本地离线翻译 / 百度翻译'
     );
   }
   return resp;
@@ -181,7 +150,6 @@ async function translateBatchGoogle(
   const sl = getLanguageMeta(sourceLang).googleCode;
   const tl = getLanguageMeta(targetLang).googleCode;
 
-  // Larger chunks => fewer HTTP requests => much less likely to hit Google 429
   const chunks = chunkTextsByCharLimit(texts, 3800, 30);
   const results: string[] = [];
 
@@ -191,7 +159,6 @@ async function translateBatchGoogle(
     }
     const chunk = chunks[i];
 
-    // Primary: native multi-q batch endpoint (1 request for up to 30 strings, zero separator corruption)
     try {
       const batchOut = await googleTranslateMultiQ(chunk, sl, tl);
       if (batchOut && batchOut.length === chunk.length) {
@@ -199,14 +166,12 @@ async function translateBatchGoogle(
         continue;
       }
     } catch (err) {
-      // If it's a clear 429 / IP block, rethrow directly instead of hammering Google further
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('429') || msg.includes('拦截')) {
         throw err;
       }
     }
 
-    // Fallback: single-text endpoint with safe numeric separator (never parallel burst!)
     if (chunk.length === 1) {
       results.push(await googleTranslateSingle(chunk[0], sl, tl));
       continue;
@@ -220,7 +185,6 @@ async function translateBatchGoogle(
     if (parts.length === chunk.length) {
       results.push(...parts.map((p) => p.trim()));
     } else {
-      // Sequential fallback with polite spacing so we never trigger 429 bursts
       for (let k = 0; k < chunk.length; k++) {
         if (k > 0) await sleep(220);
         results.push(await googleTranslateSingle(chunk[k], sl, tl));
@@ -231,78 +195,114 @@ async function translateBatchGoogle(
   return results;
 }
 
-export function normalizeBaseUrl(baseUrl: string): string {
-  return baseUrl.trim().replace(/\/+$/, '');
+const BAIDU_ERROR_MAP: Record<string, string> = {
+  '52001': '百度翻译请求超时，请重试',
+  '52002': '百度翻译系统错误，请稍后重试',
+  '52003': '未授权用户：请检查百度翻译 APP ID 是否填写正确',
+  '54000': '必填参数为空，请检查配置',
+  '54001': '签名错误：请检查百度翻译密钥 (Secret Key) 是否填写正确',
+  '54003': '百度翻译触发频率限制 (QPS)，请稍等 1 秒重试',
+  '54004': '百度翻译账户余额不足或本月免费额度已用完',
+  '54005': '单次请求文本过长',
+  '58000': '客户端 IP 非法：请在百度翻译控制台关闭 IP 白名单限制',
+  '58001': '目标语言方向不支持',
+  '58002': '百度翻译服务当前已关闭，请在控制台开启通用翻译 API',
+};
+
+async function callBaiduOnce(
+  joinedQuery: string,
+  from: string,
+  to: string,
+  config: BaiduTranslateConfig
+): Promise<Array<{ src?: string; dst?: string }>> {
+  const appid = config.appId.trim();
+  const secret = config.secretKey.trim();
+  const salt = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  const sign = md5(appid + joinedQuery + salt + secret);
+
+  const body = new URLSearchParams({
+    q: joinedQuery,
+    from,
+    to,
+    appid,
+    salt,
+    sign,
+  });
+
+  const resp = await fetch('https://fanyi-api.baidu.com/api/trans/vip/translate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+    body: body.toString(),
+  });
+
+  if (!resp.ok) {
+    throw new Error(`百度翻译 HTTP 请求失败 (${resp.status})`);
+  }
+
+  const data = (await resp.json()) as {
+    error_code?: string;
+    error_msg?: string;
+    trans_result?: Array<{ src?: string; dst?: string }>;
+  };
+
+  if (data.error_code && data.error_code !== '52000') {
+    const err = new Error(
+      BAIDU_ERROR_MAP[data.error_code] ||
+        `百度翻译错误 (${data.error_code}): ${data.error_msg || '未知错误'}`
+    ) as Error & { baiduCode?: string };
+    err.baiduCode = data.error_code;
+    throw err;
+  }
+
+  return data.trans_result ?? [];
 }
 
-async function translateBatchLLM(
+async function translateBatchBaidu(
   texts: string[],
   sourceLang: string,
   targetLang: string,
-  config: OpenAICompatConfig
+  config: BaiduTranslateConfig
 ): Promise<string[]> {
-  if (!config.apiKey.trim()) {
-    throw new Error('请先在设置页填写大模型 API Key');
+  if (!config.appId.trim() || !config.secretKey.trim()) {
+    throw new Error('请先在设置页填写百度翻译的 APP ID 和密钥');
   }
-  const baseUrl = normalizeBaseUrl(config.baseUrl);
-  const targetMeta = getLanguageMeta(targetLang);
-  const sourceHint =
-    sourceLang === 'auto' ? 'auto-detected language' : getLanguageMeta(sourceLang).englishName;
 
-  const chunks = chunkTextsByCharLimit(texts, 3000, 15);
+  const from = getLanguageMeta(sourceLang).baiduCode;
+  const to = getLanguageMeta(targetLang).baiduCode;
+
+  const sanitized = texts.map((t) => t.replace(/\r?\n+/g, ' ').trim());
+  const chunks = chunkTextsByCharLimit(sanitized, 1800, 20);
   const results: string[] = [];
 
-  for (const chunk of chunks) {
-    const endpoint = `${baseUrl}/chat/completions`;
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey.trim()}`,
-      },
-      body: JSON.stringify({
-        model: config.model.trim(),
-        temperature: 0.2,
-        messages: [
-          {
-            role: 'system',
-            content:
-              `You are an expert cross-border e-commerce translator. Translate each string from ${sourceHint} to ${targetMeta.englishName} (${targetMeta.label}). ` +
-              `Preserve SKU codes, model numbers, dimensions, units, brand names, and currency symbols accurately. ` +
-              `Return ONLY a valid JSON object with the exact shape {"translations": ["..."]} whose array length MUST equal the input array length.`,
-          },
-          {
-            role: 'user',
-            content: JSON.stringify({ texts: chunk }),
-          },
-        ],
-      }),
-    });
+  for (let i = 0; i < chunks.length; i++) {
+    if (i > 0) {
+      await sleep(1050);
+    }
+    const chunk = chunks[i];
+    const query = chunk.join('\n');
 
-    if (!resp.ok) {
-      const errBody = await resp.text().catch(() => '');
-      throw new Error(`大模型翻译失败 (${resp.status}): ${errBody.slice(0, 180)}`);
+    let transResult: Array<{ src?: string; dst?: string }>;
+    try {
+      transResult = await callBaiduOnce(query, from, to, config);
+    } catch (err) {
+      const baiduCode = (err as { baiduCode?: string }).baiduCode;
+      if (baiduCode === '54003') {
+        await sleep(1200);
+        transResult = await callBaiduOnce(query, from, to, config);
+      } else {
+        throw err;
+      }
     }
 
-    const data = (await resp.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const content = data.choices?.[0]?.message?.content ?? '';
-    const parsed = extractJsonFromText(content) as
-      | { translations?: unknown[] }
-      | unknown[];
-
-    const arr = Array.isArray(parsed)
-      ? parsed
-      : Array.isArray(parsed?.translations)
-        ? parsed.translations
-        : null;
-
-    if (!arr || arr.length !== chunk.length) {
-      throw new Error('大模型返回的翻译条数与原文不匹配，请重试或更换模型');
+    if (transResult.length === chunk.length) {
+      results.push(...transResult.map((item, idx) => item.dst ?? chunk[idx]));
+    } else if (chunk.length === 1) {
+      results.push(transResult.map((r) => r.dst || '').join(' ').trim() || chunk[0]);
+    } else {
+      for (let k = 0; k < chunk.length; k++) {
+        results.push(transResult[k]?.dst ?? chunk[k]);
+      }
     }
-
-    results.push(...arr.map((item, idx) => (typeof item === 'string' ? item : chunk[idx])));
   }
 
   return results;
@@ -347,10 +347,19 @@ export async function translateTexts(
     return output;
   }
 
-  const translated =
-    engine === 'llm'
-      ? await translateBatchLLM(missingTexts, sourceLang, targetLang, settings.llmConfig)
-      : await translateBatchGoogle(missingTexts, sourceLang, targetLang);
+  let translated: string[];
+  if (engine === 'baidu') {
+    translated = await translateBatchBaidu(
+      missingTexts,
+      sourceLang,
+      targetLang,
+      settings.baiduConfig
+    );
+  } else if (engine === 'chrome-local') {
+    translated = await translateTextsChromeLocal(missingTexts, sourceLang, targetLang);
+  } else {
+    translated = await translateBatchGoogle(missingTexts, sourceLang, targetLang);
+  }
 
   for (let j = 0; j < missingIndices.length; j++) {
     const idx = missingIndices[j];

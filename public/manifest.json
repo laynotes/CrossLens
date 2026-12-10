@@ -3,7 +3,7 @@
   "name": "微光跨店助手",
   "short_name": "微光跨店助手",
   "version": "1.0.0",
-  "description": "微光跨店助手：跨境电商网页文字与图片翻译插件，支持免费文字翻译、视觉大模型 / OCR.space 图片文字识别与覆盖翻译，零后端即装即用。",
+  "description": "微光跨店助手：跨境电商网页文字与图片翻译插件，支持 Chrome 本地离线翻译、Google 免费翻译、OCR.space 及百度文字/图片翻译，零后端即装即用。",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",

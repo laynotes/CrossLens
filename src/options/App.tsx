@@ -11,14 +11,12 @@ import {
   Sparkles,
   TestTube2,
 } from 'lucide-react';
-import { LANGUAGES, OCR_SPACE_LANGUAGES, TARGET_LANGUAGES } from '../shared/languages';
 import {
-  DEFAULT_SETTINGS,
-  getSettings,
-  PROVIDER_PRESETS,
-  saveSettings,
-  type ProviderPreset,
-} from '../shared/storage';
+  checkChromeLocalAvailability,
+  translateTextsChromeLocal,
+} from '../shared/chromeLocalTranslator';
+import { LANGUAGES, OCR_SPACE_LANGUAGES, TARGET_LANGUAGES } from '../shared/languages';
+import { DEFAULT_SETTINGS, getSettings, saveSettings } from '../shared/storage';
 import type {
   ExtensionSettings,
   ImageDisplayMode,
@@ -53,8 +51,13 @@ function createSampleOcrImage(): string {
 export function OptionsApp() {
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
   const [savedNotice, setSavedNotice] = useState(false);
-  const [showLlmKey, setShowLlmKey] = useState(false);
-  const [showVlmKey, setShowVlmKey] = useState(false);
+  const [showBaiduKey, setShowBaiduKey] = useState(false);
+
+  const [chromeLocalStatus, setChromeLocalStatus] = useState<{
+    supported: boolean;
+    status: string;
+    pair: string;
+  } | null>(null);
 
   const [testingText, setTestingText] = useState(false);
   const [textTestMsg, setTextTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -65,6 +68,13 @@ export function OptionsApp() {
   useEffect(() => {
     void getSettings().then(setSettings);
   }, []);
+
+  useEffect(() => {
+    if (settings.textEngine !== 'chrome-local') return;
+    void checkChromeLocalAvailability(settings.sourceLang, settings.targetLang).then(
+      setChromeLocalStatus
+    );
+  }, [settings.textEngine, settings.sourceLang, settings.targetLang]);
 
   async function handleSave() {
     await saveSettings(settings);
@@ -79,34 +89,25 @@ export function OptionsApp() {
     window.setTimeout(() => setSavedNotice(false), 2400);
   }
 
-  function applyLlmPreset(preset: ProviderPreset) {
-    setSettings((prev) => ({
-      ...prev,
-      textEngine: 'llm',
-      llmConfig: {
-        ...prev.llmConfig,
-        baseUrl: preset.baseUrl,
-        model: preset.textModel,
-      },
-    }));
-  }
-
-  function applyVlmPreset(preset: ProviderPreset) {
-    setSettings((prev) => ({
-      ...prev,
-      imageEngine: 'vlm',
-      vlmConfig: {
-        ...prev.vlmConfig,
-        baseUrl: preset.baseUrl,
-        model: preset.visionModel,
-      },
-    }));
-  }
-
   async function handleTestTextEngine() {
     setTestingText(true);
     setTextTestMsg(null);
     try {
+      if (settings.textEngine === 'chrome-local') {
+        const sample = 'Waterproof Wireless Bluetooth Earbuds - Free Shipping';
+        const targetLang = settings.targetLang === 'en' ? 'zh-CN' : settings.targetLang;
+        const [translated] = await translateTextsChromeLocal([sample], 'en', targetLang, (pct) =>
+          setTextTestMsg({ ok: true, text: `Chrome 正在下载本地离线语言包 (${pct}%)...` })
+        );
+        setTextTestMsg({
+          ok: true,
+          text: `Chrome 本地离线翻译就绪！示例：「${sample}」→「${translated}」`,
+        });
+        const status = await checkChromeLocalAvailability(settings.sourceLang, settings.targetLang);
+        setChromeLocalStatus(status);
+        return;
+      }
+
       const resp = (await chrome.runtime.sendMessage({
         type: 'TEST_TEXT_ENGINE',
         settingsOverride: settings,
@@ -155,7 +156,7 @@ export function OptionsApp() {
       <header className="options-hero">
         <div>
           <h1>微光跨店助手 · 插件设置</h1>
-          <p>纯前端零后端跨境电商翻译工具：所有配置与 API Key 仅保存在你的本地浏览器中。</p>
+          <p>纯前端零后端跨境电商翻译工具：所有配置与密钥仅保存在你的本地浏览器中。</p>
         </div>
         <div className="brand-icon" style={{ width: 42, height: 42 }}>
           <Sparkles size={22} />
@@ -169,7 +170,7 @@ export function OptionsApp() {
           1. 网页文字翻译引擎
         </div>
         <p className="section-sub">
-          默认使用「Google 免费翻译（开箱即用无需 Key）」，对跨境电商标题和营销文案追求更地道表达时，也可切换为任意 OpenAI 兼容大模型 API。
+          国内免翻墙推荐 <strong>Chrome 本地离线翻译（零配置/不联网）</strong> 或 <strong>百度翻译开放平台（国内直连/月免 100 万字）</strong>；有外网环境也可使用 Google 免费翻译。
         </p>
 
         <div className="form-grid">
@@ -182,8 +183,9 @@ export function OptionsApp() {
                 setSettings({ ...settings, textEngine: e.target.value as TextEngine })
               }
             >
-              <option value="google-free">Google 免费翻译（默认）</option>
-              <option value="llm">自定义大模型 API（OpenAI 兼容格式）</option>
+              <option value="chrome-local">Chrome 本地离线翻译（免外网 / 零配置）</option>
+              <option value="google-free">Google 免费翻译（需可访问外网）</option>
+              <option value="baidu">百度翻译开放平台（国内直连 / 月免 100 万字）</option>
             </select>
           </div>
           <div>
@@ -201,50 +203,82 @@ export function OptionsApp() {
           </div>
         </div>
 
-        {settings.textEngine === 'llm' && (
+        {settings.textEngine === 'chrome-local' && (
           <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid #f1f5f9' }}>
-            <label className="field-label">一键填入常见免费/高性价比平台配置</label>
-            <div className="preset-chips">
-              {PROVIDER_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className="preset-chip"
-                  title={preset.note}
-                  onClick={() => applyLlmPreset(preset)}
-                >
-                  {preset.label.split('（')[0]}
-                </button>
-              ))}
+            <div
+              className={`status-banner ${
+                chromeLocalStatus?.status === 'available'
+                  ? 'success'
+                  : chromeLocalStatus?.supported
+                    ? 'info'
+                    : 'warn'
+              }`}
+              style={{ marginBottom: 10 }}
+            >
+              {chromeLocalStatus?.status === 'available' && (
+                <>✅ 当前浏览器已就绪！语言包（{chromeLocalStatus.pair}）已下载到本地，完全离线秒翻、不限次数。</>
+              )}
+              {chromeLocalStatus?.status === 'downloadable' && (
+                <>📦 当前浏览器支持本地离线翻译（{chromeLocalStatus.pair}）。点击下方「测试文字翻译连接」会自动下载一次语言包，之后永久离线免费使用。</>
+              )}
+              {chromeLocalStatus?.status === 'downloading' && (
+                <>⏳ Chrome 正在后台下载本地语言包（{chromeLocalStatus.pair}），请稍候...</>
+              )}
+              {chromeLocalStatus?.status === 'unavailable' && (
+                <>⚠️ Chrome 本地离线模型暂不支持当前语言对（{chromeLocalStatus.pair}），建议改用百度翻译。</>
+              )}
+              {(!chromeLocalStatus || chromeLocalStatus.status === 'unsupported') && (
+                <>
+                  ⚠️ 当前浏览器尚未开启 Chrome 本地翻译 API。
+                  <br />
+                  开启方法：确保 Chrome 升级到 <strong>138 或以上版本</strong>；或在地址栏输入{' '}
+                  <code>chrome://flags/#translation-api</code> 设为 <strong>Enabled</strong> 后重启浏览器。
+                </>
+              )}
             </div>
+          </div>
+        )}
 
+        {settings.textEngine === 'baidu' && (
+          <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid #f1f5f9' }}>
             <div className="form-grid">
-              <div className="form-full">
-                <label className="field-label">API Base URL（OpenAI 兼容地址）</label>
+              <div>
+                <label className="field-label">
+                  百度翻译 APP ID（
+                  <a
+                    className="link"
+                    href="https://fanyi-api.baidu.com/manage/developer"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    前往百度翻译开放平台免费申请 →
+                  </a>
+                  ）
+                </label>
                 <input
                   className="input"
-                  value={settings.llmConfig.baseUrl}
-                  placeholder="例如 https://api.siliconflow.cn/v1"
+                  value={settings.baiduConfig.appId}
+                  placeholder="例如 202612100021xxxxx"
                   onChange={(e) =>
                     setSettings({
                       ...settings,
-                      llmConfig: { ...settings.llmConfig, baseUrl: e.target.value },
+                      baiduConfig: { ...settings.baiduConfig, appId: e.target.value },
                     })
                   }
                 />
               </div>
               <div>
-                <label className="field-label">API Key</label>
+                <label className="field-label">百度翻译密钥 (Secret Key)</label>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <input
                     className="input"
-                    type={showLlmKey ? 'text' : 'password'}
-                    value={settings.llmConfig.apiKey}
-                    placeholder="sk-..."
+                    type={showBaiduKey ? 'text' : 'password'}
+                    value={settings.baiduConfig.secretKey}
+                    placeholder="填写控制台中的密钥"
                     onChange={(e) =>
                       setSettings({
                         ...settings,
-                        llmConfig: { ...settings.llmConfig, apiKey: e.target.value },
+                        baiduConfig: { ...settings.baiduConfig, secretKey: e.target.value },
                       })
                     }
                   />
@@ -252,26 +286,15 @@ export function OptionsApp() {
                     type="button"
                     className="btn btn-outline"
                     style={{ padding: '0 10px' }}
-                    onClick={() => setShowLlmKey((v) => !v)}
+                    onClick={() => setShowBaiduKey((v) => !v)}
                   >
-                    {showLlmKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                    {showBaiduKey ? <EyeOff size={14} /> : <Eye size={14} />}
                   </button>
                 </div>
               </div>
-              <div>
-                <label className="field-label">模型名称 (Model)</label>
-                <input
-                  className="input"
-                  value={settings.llmConfig.model}
-                  placeholder="例如 Qwen/Qwen2.5-7B-Instruct"
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      llmConfig: { ...settings.llmConfig, model: e.target.value },
-                    })
-                  }
-                />
-              </div>
+            </div>
+            <div className="status-banner info">
+              说明：在百度翻译开放平台实名开通「通用文本翻译」后每月免费 100 万字符，纯国内直连、无需翻墙；同一套 APP ID 与密钥可直接复用给下方「百度图片翻译」。
             </div>
           </div>
         )}
@@ -305,7 +328,7 @@ export function OptionsApp() {
           2. 图片文字识别与翻译引擎
         </div>
         <p className="section-sub">
-          支持 <strong>OCR.space 免费识字（自带精确坐标框）</strong> 与 <strong>视觉大模型（一步完成识图+翻译，对电商海报/艺术字效果最强）</strong> 随时切换。
+          支持 <strong>OCR.space 免费识字（自带精确坐标框）</strong> 与 <strong>百度图片翻译（国内直连，直接复用百度文字翻译的 APP ID 与密钥，自动去字重绘整张译图）</strong>。
         </p>
 
         <div className="form-grid">
@@ -319,7 +342,7 @@ export function OptionsApp() {
               }
             >
               <option value="ocr-space">OCR.space（免费 API + 精确原图坐标覆盖）</option>
-              <option value="vlm">视觉大模型 VLM（Gemini / Qwen-VL / GLM-4V）</option>
+              <option value="baidu-pic">百度图片翻译（国内直连 / 复用百度 Key / 支持重绘译图）</option>
             </select>
           </div>
           <div>
@@ -334,8 +357,8 @@ export function OptionsApp() {
                 })
               }
             >
-              <option value="both">原图坐标覆盖 + 右侧可复制对照清单（推荐）</option>
-              <option value="overlay">仅在原图上覆盖译文气泡</option>
+              <option value="both">原图覆盖 + 右侧可复制对照清单（推荐）</option>
+              <option value="overlay">仅在原图上覆盖译文/译图</option>
               <option value="panel">仅弹出右侧对照清单（适合复制卖点参数）</option>
             </select>
           </div>
@@ -380,103 +403,71 @@ export function OptionsApp() {
               </div>
             </div>
             <div className="status-banner info">
-              小贴士：识别 Amazon / Temu 英文图选「自动识别」或「英语」；识别 1688 / 淘宝中文详情图请务必选「简体中文」，准确率会大幅提升！图片超 1MB 时插件会自动压缩。
+              小贴士：识别 Amazon / 阿里国际站英文图选「自动识别」或「英语」；识别 1688 / 淘宝中文详情图请务必选「简体中文」，准确率会大幅提升！图片超 1MB 时插件会自动压缩。
             </div>
           </div>
         ) : (
           <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid #f1f5f9' }}>
-            <div className="row-between" style={{ marginBottom: 8 }}>
-              <label className="field-label" style={{ marginBottom: 0 }}>
-                一键填入视觉大模型预设（支持图片输入）
-              </label>
-              {settings.llmConfig.apiKey && (
-                <button
-                  type="button"
-                  className="preset-chip"
-                  onClick={() =>
-                    setSettings((prev) => ({
-                      ...prev,
-                      vlmConfig: {
-                        ...prev.vlmConfig,
-                        baseUrl: prev.llmConfig.baseUrl,
-                        apiKey: prev.llmConfig.apiKey,
-                      },
-                    }))
-                  }
-                >
-                  复用文字大模型 Key 与地址
-                </button>
-              )}
-            </div>
-
-            <div className="preset-chips">
-              {PROVIDER_PRESETS.filter((p) => p.id !== 'deepseek').map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className="preset-chip"
-                  title={preset.note}
-                  onClick={() => applyVlmPreset(preset)}
-                >
-                  {preset.label.split('（')[0]} ({preset.visionModel})
-                </button>
-              ))}
-            </div>
-
-            <div className="form-grid">
-              <div className="form-full">
-                <label className="field-label">视觉模型 API Base URL</label>
-                <input
-                  className="input"
-                  value={settings.vlmConfig.baseUrl}
-                  placeholder="例如 https://api.siliconflow.cn/v1"
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      vlmConfig: { ...settings.vlmConfig, baseUrl: e.target.value },
-                    })
-                  }
-                />
+            {settings.baiduConfig.appId.trim() && settings.baiduConfig.secretKey.trim() ? (
+              <div className="status-banner success" style={{ marginBottom: 10 }}>
+                ✅ 已自动复用上方百度翻译的 APP ID（<code>{settings.baiduConfig.appId.trim()}</code>）与密钥，无需重复配置！
               </div>
-              <div>
-                <label className="field-label">视觉模型 API Key</label>
-                <div style={{ display: 'flex', gap: 6 }}>
+            ) : (
+              <div className="form-grid">
+                <div>
+                  <label className="field-label">
+                    百度翻译 APP ID（与文字翻译共用，
+                    <a
+                      className="link"
+                      href="https://fanyi-api.baidu.com/manage/developer"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      前往控制台开通 →
+                    </a>
+                    ）
+                  </label>
                   <input
                     className="input"
-                    type={showVlmKey ? 'text' : 'password'}
-                    value={settings.vlmConfig.apiKey}
-                    placeholder="填写对应平台 API Key"
+                    value={settings.baiduConfig.appId}
+                    placeholder="填写百度翻译开放平台 APP ID"
                     onChange={(e) =>
                       setSettings({
                         ...settings,
-                        vlmConfig: { ...settings.vlmConfig, apiKey: e.target.value },
+                        baiduConfig: { ...settings.baiduConfig, appId: e.target.value },
                       })
                     }
                   />
-                  <button
-                    type="button"
-                    className="btn btn-outline"
-                    style={{ padding: '0 10px' }}
-                    onClick={() => setShowVlmKey((v) => !v)}
-                  >
-                    {showVlmKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
+                </div>
+                <div>
+                  <label className="field-label">百度翻译密钥 (Secret Key)</label>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      className="input"
+                      type={showBaiduKey ? 'text' : 'password'}
+                      value={settings.baiduConfig.secretKey}
+                      placeholder="填写百度翻译开放平台密钥"
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          baiduConfig: { ...settings.baiduConfig, secretKey: e.target.value },
+                        })
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      style={{ padding: '0 10px' }}
+                      onClick={() => setShowBaiduKey((v) => !v)}
+                    >
+                      {showBaiduKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  </div>
                 </div>
               </div>
-              <div>
-                <label className="field-label">视觉模型名称 (Vision Model)</label>
-                <input
-                  className="input"
-                  value={settings.vlmConfig.model}
-                  placeholder="例如 Qwen/Qwen2.5-VL-7B-Instruct 或 gemini-2.5-flash"
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      vlmConfig: { ...settings.vlmConfig, model: e.target.value },
-                    })
-                  }
-                />
-              </div>
+            )}
+            <div className="status-banner info">
+              提示：百度图片翻译与百度通用文本翻译<strong>共用同一个 APP ID 和密钥</strong>，只需在百度翻译控制台把「图片翻译」服务一起开通即可。开启后可直接返回<strong>去字重绘后的整张商品译图</strong>（支持原图一键切换与下载），同时提供完整文案对照清单。
             </div>
           </div>
         )}
@@ -509,7 +500,7 @@ export function OptionsApp() {
           <Sliders size={18} color="#475569" />
           3. 默认语言与跨境浏览偏好
         </div>
-        <p className="section-sub">针对 1688、Amazon、Shopee、Temu 等瀑布流与详情图页面优化。</p>
+        <p className="section-sub">针对阿里国际站、1688、Amazon、Shopee、Temu 等瀑布流与详情图页面优化。</p>
 
         <div className="form-grid">
           <div>

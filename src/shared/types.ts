@@ -1,12 +1,11 @@
-export type TextEngine = 'google-free' | 'llm';
-export type ImageEngine = 'ocr-space' | 'vlm';
+export type TextEngine = 'chrome-local' | 'google-free' | 'baidu';
+export type ImageEngine = 'ocr-space' | 'baidu-pic';
 export type TextDisplayMode = 'bilingual' | 'replace';
 export type ImageDisplayMode = 'both' | 'overlay' | 'panel';
 
-export interface OpenAICompatConfig {
-  baseUrl: string;
-  apiKey: string;
-  model: string;
+export interface BaiduTranslateConfig {
+  appId: string;
+  secretKey: string;
 }
 
 export interface ExtensionSettings {
@@ -14,9 +13,8 @@ export interface ExtensionSettings {
   targetLang: string;
   textEngine: TextEngine;
   displayMode: TextDisplayMode;
-  llmConfig: OpenAICompatConfig;
+  baiduConfig: BaiduTranslateConfig;
   imageEngine: ImageEngine;
-  vlmConfig: OpenAICompatConfig;
   ocrSpaceApiKey: string;
   ocrSpaceLanguage: string; // 'auto' or OCR.space code like 'chs', 'eng', 'jpn'
   imageDisplayMode: ImageDisplayMode;
@@ -44,10 +42,12 @@ export interface ImageTextBlock {
 export interface ImageTranslationResult {
   engine: ImageEngine;
   imageUrl?: string;
+  translatedImageDataUrl?: string;
   summary?: string;
   blocks: ImageTextBlock[];
   fromCache?: boolean;
   warning?: string;
+  pendingLocalTranslate?: boolean;
 }
 
 export type RuntimeMessage =

@@ -1,3 +1,4 @@
+import { translateTextsChromeLocal } from '../shared/chromeLocalTranslator';
 import type { ExtensionSettings, RuntimeMessage, RuntimeResponse } from '../shared/types';
 import { shouldSkipElement, shouldTranslateText } from './domFilter';
 
@@ -165,18 +166,29 @@ export class PageTranslator {
       if (batch.length === 0) continue;
 
       const rawTexts = batch.map((n) => (n.nodeValue || '').trim());
-      const resp = (await chrome.runtime.sendMessage({
-        type: 'TRANSLATE_TEXTS',
-        texts: rawTexts,
-      } satisfies RuntimeMessage)) as RuntimeResponse<string[]>;
+      let translations: string[];
 
-      if (!resp?.ok || !resp.data) {
-        throw new Error(resp?.error || '翻译服务返回错误');
+      if (this.currentSettings.textEngine === 'chrome-local') {
+        translations = await translateTextsChromeLocal(
+          rawTexts,
+          this.currentSettings.sourceLang,
+          this.currentSettings.targetLang,
+          (pct) => this.onToast(`Chrome 正在下载本地离线语言包 (${pct}%)...`)
+        );
+      } else {
+        const resp = (await chrome.runtime.sendMessage({
+          type: 'TRANSLATE_TEXTS',
+          texts: rawTexts,
+        } satisfies RuntimeMessage)) as RuntimeResponse<string[]>;
+
+        if (!resp?.ok || !resp.data) {
+          throw new Error(resp?.error || '翻译服务返回错误');
+        }
+        translations = resp.data;
       }
 
       if (!this.active) break;
 
-      const translations = resp.data;
       for (let j = 0; j < batch.length; j++) {
         const node = batch[j];
         const origRaw = node.nodeValue || '';

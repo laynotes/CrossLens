@@ -1,3 +1,4 @@
+import { translateTextsChromeLocal } from '../shared/chromeLocalTranslator';
 import type {
   ExtensionSettings,
   ImageEngine,
@@ -481,7 +482,7 @@ export class CrossLensUI {
     });
     this.drawerEl.querySelector('#cl-switch-engine')?.addEventListener('click', () => {
       const current = this.activeDrawerResult?.engine ?? this.settings.imageEngine;
-      const nextEngine: ImageEngine = current === 'vlm' ? 'ocr-space' : 'vlm';
+      const nextEngine: ImageEngine = current === 'ocr-space' ? 'baidu-pic' : 'ocr-space';
       if (this.activeDrawerImg) {
         void this.translateImageElement(this.activeDrawerImg, {
           engine: nextEngine,
@@ -690,18 +691,34 @@ export class CrossLensUI {
       this.selCard.style.display = 'none';
     });
 
-    const resp = (await chrome.runtime.sendMessage({
-      type: 'TRANSLATE_TEXTS',
-      texts: [text],
-    } satisfies RuntimeMessage)) as RuntimeResponse<string[]>;
+    let translated = '';
+    try {
+      if (this.settings.textEngine === 'chrome-local') {
+        const [localOut] = await translateTextsChromeLocal(
+          [text],
+          this.settings.sourceLang,
+          this.settings.targetLang,
+          (pct) => this.showToast(`Chrome 正在下载本地离线语言包 (${pct}%)...`)
+        );
+        translated = localOut || text;
+      } else {
+        const resp = (await chrome.runtime.sendMessage({
+          type: 'TRANSLATE_TEXTS',
+          texts: [text],
+        } satisfies RuntimeMessage)) as RuntimeResponse<string[]>;
 
-    if (!resp?.ok || !resp.data?.[0]) {
+        if (!resp?.ok || !resp.data?.[0]) {
+          this.selCard.querySelector('.cl-sel-card-body')!.textContent =
+            `翻译失败：${resp?.error || '未知错误'}`;
+          return;
+        }
+        translated = resp.data[0];
+      }
+    } catch (err) {
       this.selCard.querySelector('.cl-sel-card-body')!.textContent =
-        `翻译失败：${resp?.error || '未知错误'}`;
+        `翻译失败：${err instanceof Error ? err.message : String(err)}`;
       return;
     }
-
-    const translated = resp.data[0];
     this.selCard.innerHTML = `
       <div class="cl-sel-card-head">
         <span>微光跨店助手 · 划词翻译</span>
@@ -754,8 +771,9 @@ export class CrossLensUI {
       if (!resp?.ok || !resp.data) {
         throw new Error(resp?.error || '图片识别翻译失败');
       }
-      this.activeDrawerResult = resp.data;
-      this.renderDrawerResult(resp.data, prepared.dataUrl);
+      const finalized = await this.finalizeLocalImageTranslation(resp.data);
+      this.activeDrawerResult = finalized;
+      this.renderDrawerResult(finalized, prepared.dataUrl);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.renderDrawerError(msg);
@@ -802,7 +820,7 @@ export class CrossLensUI {
         throw new Error(resp?.error || '图片识别翻译失败');
       }
 
-      const result = resp.data;
+      const result = await this.finalizeLocalImageTranslation(resp.data);
       this.activeDrawerResult = result;
 
       if (shouldOpenPanel) {
@@ -812,7 +830,10 @@ export class CrossLensUI {
       const shouldShowOverlay =
         this.settings.imageDisplayMode === 'overlay' || this.settings.imageDisplayMode === 'both';
 
-      if (shouldShowOverlay && result.blocks.some((b) => b.bbox)) {
+      if (
+        shouldShowOverlay &&
+        (result.translatedImageDataUrl || result.blocks.some((b) => b.bbox))
+      ) {
         this.attachImageOverlay(img, result);
       }
 
@@ -879,7 +900,7 @@ export class CrossLensUI {
 
     const toggleBtn = document.createElement('button');
     toggleBtn.className = 'cl-mini-btn';
-    toggleBtn.textContent = '隐藏译文';
+    toggleBtn.textContent = result.translatedImageDataUrl ? '查看原图' : '隐藏译文';
 
     const panelBtn = document.createElement('button');
     panelBtn.className = 'cl-mini-btn';
@@ -896,22 +917,34 @@ export class CrossLensUI {
     labelsLayer.style.position = 'absolute';
     labelsLayer.style.inset = '0';
 
-    for (const block of result.blocks) {
-      if (!block.bbox) continue;
-      const label = document.createElement('div');
-      label.className = 'cl-bbox-label';
-      label.style.left = `${(block.bbox.x * 100).toFixed(2)}%`;
-      label.style.top = `${(block.bbox.y * 100).toFixed(2)}%`;
-      label.style.minWidth = `${Math.max(8, block.bbox.w * 100).toFixed(2)}%`;
-      label.style.maxWidth = `${Math.min(96, Math.max(24, block.bbox.w * 100 + 14)).toFixed(2)}%`;
-      label.style.minHeight = `${Math.max(4, block.bbox.h * 100).toFixed(2)}%`;
-      label.textContent = block.translated;
-      label.title = `原文：${block.original}\n点击复制译文`;
-      label.addEventListener('click', (e) => {
-        e.stopPropagation();
-        void this.copyToClipboard(block.translated, '已复制该条译文');
-      });
-      labelsLayer.appendChild(label);
+    if (result.translatedImageDataUrl) {
+      const pasted = document.createElement('img');
+      pasted.src = result.translatedImageDataUrl;
+      pasted.alt = 'Translated product image';
+      pasted.style.width = '100%';
+      pasted.style.height = '100%';
+      pasted.style.objectFit = 'contain';
+      pasted.style.display = 'block';
+      pasted.style.pointerEvents = 'none';
+      labelsLayer.appendChild(pasted);
+    } else {
+      for (const block of result.blocks) {
+        if (!block.bbox) continue;
+        const label = document.createElement('div');
+        label.className = 'cl-bbox-label';
+        label.style.left = `${(block.bbox.x * 100).toFixed(2)}%`;
+        label.style.top = `${(block.bbox.y * 100).toFixed(2)}%`;
+        label.style.minWidth = `${Math.max(8, block.bbox.w * 100).toFixed(2)}%`;
+        label.style.maxWidth = `${Math.min(96, Math.max(24, block.bbox.w * 100 + 14)).toFixed(2)}%`;
+        label.style.minHeight = `${Math.max(4, block.bbox.h * 100).toFixed(2)}%`;
+        label.textContent = block.translated;
+        label.title = `原文：${block.original}\n点击复制译文`;
+        label.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void this.copyToClipboard(block.translated, '已复制该条译文');
+        });
+        labelsLayer.appendChild(label);
+      }
     }
 
     container.appendChild(labelsLayer);
@@ -929,7 +962,13 @@ export class CrossLensUI {
       e.stopPropagation();
       tracked.visible = !tracked.visible;
       labelsLayer.style.display = tracked.visible ? 'block' : 'none';
-      toggleBtn.textContent = tracked.visible ? '隐藏译文' : '显示译文';
+      toggleBtn.textContent = result.translatedImageDataUrl
+        ? tracked.visible
+          ? '查看原图'
+          : '显示译图'
+        : tracked.visible
+          ? '隐藏译文'
+          : '显示译文';
     });
 
     panelBtn.addEventListener('click', (e) => {
@@ -978,17 +1017,23 @@ export class CrossLensUI {
     }
   }
 
+  private formatEngineLabel(engine: ImageEngine): string {
+    return engine === 'baidu-pic' ? '百度图片翻译' : 'OCR.space';
+  }
+
   private openDrawerLoading(imageUrl: string, engine: ImageEngine): void {
-    this.drawerBadge.textContent = engine === 'vlm' ? '视觉大模型' : 'OCR.space';
+    this.drawerBadge.textContent = this.formatEngineLabel(engine);
     this.drawerEl.classList.add('open');
+    const detail =
+      engine === 'baidu-pic'
+        ? '百度图片翻译（自动识字 + 重绘译图）'
+        : 'OCR.space 识字 + 翻译';
     this.drawerBody.innerHTML = `
       <div class="cl-thumb-wrap">
         <img class="cl-thumb" src="${imageUrl.replace(/"/g, '&quot;')}" alt="" />
         <div class="cl-summary">正在提取图片并识别翻译中，请稍候...</div>
       </div>
-      <div class="cl-loading-box">正在调用 ${
-        engine === 'vlm' ? '视觉大模型（OCR + 翻译一步完成）' : 'OCR.space 识字 + 免费翻译'
-      }...</div>
+      <div class="cl-loading-box">正在调用 ${detail}...</div>
     `;
   }
 
@@ -1000,16 +1045,15 @@ export class CrossLensUI {
       </div>
       <div class="cl-summary" style="padding:4px 2px;">
         排查建议：<br/>
-        1. 若使用视觉大模型，请点右上角插件设置检查 API Key 与模型名。<br/>
-        2. 若使用 OCR.space 识别中文/日文图，建议在设置页将 OCR 语言切换为对应语种，或直接点击上方「换引擎重译」。
+        1. 若使用百度图片翻译，请检查插件设置页的 APP ID / 密钥，并确认百度控制台已开通「图片翻译」服务。<br/>
+        2. 若使用 OCR.space 识别中文/日文图，请在设置页将 OCR 语言切换为对应语种，或点上方「换引擎重译」。
       </div>
     `;
   }
 
   private renderDrawerResult(result: ImageTranslationResult, previewUrl: string): void {
     this.drawerBadge.textContent =
-      (result.engine === 'vlm' ? '视觉大模型' : 'OCR.space') +
-      (result.fromCache ? ' · 缓存' : '');
+      this.formatEngineLabel(result.engine) + (result.fromCache ? ' · 缓存' : '');
 
     this.drawerBody.innerHTML = '';
 
@@ -1018,7 +1062,7 @@ export class CrossLensUI {
     thumbWrap.className = 'cl-thumb-wrap';
     const thumb = document.createElement('img');
     thumb.className = 'cl-thumb';
-    thumb.src = previewUrl;
+    thumb.src = result.translatedImageDataUrl || previewUrl;
     const summaryEl = document.createElement('div');
     summaryEl.className = 'cl-summary';
     summaryEl.textContent =
@@ -1026,6 +1070,34 @@ export class CrossLensUI {
       `共识别到 ${result.blocks.length} 条图片文案，点击任意卡片可复制译文。`;
     thumbWrap.append(thumb, summaryEl);
     this.drawerBody.appendChild(thumbWrap);
+
+    if (result.translatedImageDataUrl) {
+      const pastedBox = document.createElement('div');
+      pastedBox.className = 'cl-block-card';
+      pastedBox.style.textAlign = 'center';
+
+      const pastedImg = document.createElement('img');
+      pastedImg.src = result.translatedImageDataUrl;
+      pastedImg.alt = '重绘译后图片';
+      pastedImg.style.maxWidth = '100%';
+      pastedImg.style.maxHeight = '240px';
+      pastedImg.style.borderRadius = '8px';
+      pastedImg.style.display = 'block';
+      pastedImg.style.margin = '0 auto 8px';
+
+      const dlBtn = document.createElement('button');
+      dlBtn.className = 'cl-action-btn primary';
+      dlBtn.textContent = '下载译后重绘图片';
+      dlBtn.addEventListener('click', () => {
+        const a = document.createElement('a');
+        a.href = result.translatedImageDataUrl!;
+        a.download = `weiguang-translated-${Date.now()}.jpg`;
+        a.click();
+      });
+
+      pastedBox.append(pastedImg, dlBtn);
+      this.drawerBody.appendChild(pastedBox);
+    }
 
     if (result.warning) {
       const warn = document.createElement('div');
@@ -1073,6 +1145,29 @@ export class CrossLensUI {
       card.append(meta, trans, orig);
       this.drawerBody.appendChild(card);
     });
+  }
+
+  private async finalizeLocalImageTranslation(
+    result: ImageTranslationResult
+  ): Promise<ImageTranslationResult> {
+    if (!result.pendingLocalTranslate || result.blocks.length === 0) {
+      return result;
+    }
+    const originals = result.blocks.map((b) => b.original);
+    const translated = await translateTextsChromeLocal(
+      originals,
+      'auto',
+      this.settings.targetLang,
+      (pct) => this.showToast(`Chrome 正在下载本地离线语言包 (${pct}%)...`)
+    );
+    return {
+      ...result,
+      pendingLocalTranslate: false,
+      blocks: result.blocks.map((b, i) => ({
+        ...b,
+        translated: translated[i] ?? b.original,
+      })),
+    };
   }
 
   private escapeHtml(str: string): string {

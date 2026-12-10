@@ -72,8 +72,7 @@ function mergeSettings(
   return {
     ...base,
     ...override,
-    llmConfig: { ...base.llmConfig, ...(override.llmConfig ?? {}) },
-    vlmConfig: { ...base.vlmConfig, ...(override.vlmConfig ?? {}) },
+    baiduConfig: { ...base.baiduConfig, ...(override.baiduConfig ?? {}) },
   };
 }
 
@@ -125,8 +124,11 @@ async function handleMessage(message: RuntimeMessage): Promise<RuntimeResponse> 
         const testDataUrl =
           message.testImageDataUrl ||
           'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-        if (effective.imageEngine === 'vlm' && !effective.vlmConfig.apiKey.trim()) {
-          return { ok: false, error: '请先填写视觉大模型 API Key' };
+        if (
+          effective.imageEngine === 'baidu-pic' &&
+          (!effective.baiduConfig.appId.trim() || !effective.baiduConfig.secretKey.trim())
+        ) {
+          return { ok: false, error: '请先填写百度翻译 APP ID 和密钥' };
         }
         const result = await translateImage({
           imageDataUrl: testDataUrl,
@@ -135,15 +137,16 @@ async function handleMessage(message: RuntimeMessage): Promise<RuntimeResponse> 
         });
         const firstBlock = result.blocks[0];
         const preview = firstBlock
-          ? `识别示例：「${firstBlock.original}」→「${firstBlock.translated}」`
+          ? `识别示例：「${firstBlock.original}」→「${firstBlock.translated}」${
+              result.translatedImageDataUrl ? '（已返回重绘译图）' : ''
+            }`
           : result.warning || '接口已正常响应';
+        const engineLabel =
+          effective.imageEngine === 'baidu-pic' ? '百度图片翻译连接成功' : 'OCR.space 连接成功';
         return {
           ok: true,
           data: {
-            message:
-              effective.imageEngine === 'vlm'
-                ? `视觉大模型连接成功（${effective.vlmConfig.model}）— ${preview}`
-                : `OCR.space 连接成功 — ${preview}`,
+            message: `${engineLabel} — ${preview}`,
             result,
           },
         };

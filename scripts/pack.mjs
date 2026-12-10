@@ -41,7 +41,7 @@ function buildHtmlManual(ver) {
       line-height: 1.7;
       padding: 28px 18px 60px;
     }
-    .wrap { max-width: 820px; margin: 0 auto; }
+    .wrap { max-width: 840px; margin: 0 auto; }
     .hero {
       background: linear-gradient(135deg, #1e3a8a, #0284c7);
       color: #fff;
@@ -77,6 +77,20 @@ function buildHtmlManual(ver) {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12.5px;
     }
+    .step-box {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-left: 4px solid #2563eb;
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 10px;
+    }
+    .step-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #1e3a8a;
+      margin-bottom: 4px;
+    }
     .tip {
       margin-top: 10px;
       padding: 10px 14px;
@@ -93,7 +107,7 @@ function buildHtmlManual(ver) {
       border-bottom: 1px solid #e2e8f0;
       vertical-align: top;
     }
-    th { background: #f8fafc; color: #334155; width: 32%; }
+    th { background: #f8fafc; color: #334155; width: 34%; }
     a { color: #2563eb; }
   </style>
 </head>
@@ -101,7 +115,7 @@ function buildHtmlManual(ver) {
   <div class="wrap">
     <header class="hero">
       <h1>微光跨店助手 v${ver} · 团队使用说明</h1>
-      <p>零后端纯前端 Chrome/Edge 插件：支持 1688 / Amazon / Shopee / Temu 等网页文字翻译与商品图片文字识别翻译。</p>
+      <p>零后端纯前端 Chrome/Edge 插件：支持阿里国际站 / 1688 / Amazon / Shopee / Temu 等网页文字翻译与商品图片文字识别翻译。</p>
     </header>
 
     <section class="card">
@@ -113,7 +127,7 @@ function buildHtmlManual(ver) {
         <li>点击左上角 <strong>「加载已解压的扩展程序」</strong>，选择解压目录下的 <code>extension</code> 文件夹即可！</li>
         <li>建议点浏览器右上角拼图图标，将 <strong>微光跨店助手</strong> 固定在工具栏上。</li>
       </ol>
-      <div class="tip">升级新版本时：用新版压缩包里的 <code>extension</code> 覆盖旧文件夹，再到 <code>chrome://extensions/</code> 点「微光跨店助手」右下角的刷新按钮即可，个人配置与 API Key 会自动保留。</div>
+      <div class="tip">升级新版本时：用新版压缩包里的 <code>extension</code> 覆盖旧文件夹，再到 <code>chrome://extensions/</code> 点「微光跨店助手」右下角的刷新按钮即可，个人配置与密钥会自动保留。</div>
     </section>
 
     <section class="card">
@@ -128,25 +142,75 @@ function buildHtmlManual(ver) {
         <li><strong>悬停译图</strong>：鼠标移到商品图右上角，点击出现的 <strong>「译图」</strong> 按钮。</li>
         <li><strong>右键译图</strong>：右键任意图片 → <strong>「微光跨店助手: 识别并翻译此图片」</strong>。</li>
         <li><strong>批量识图</strong>：点插件图标 → <strong>「识别并翻译当前屏幕商品图」</strong>。</li>
-        <li>译文会直接覆盖在原图文字位置，同时右侧弹出对照清单，支持<strong>一键复制全部译文 / 中英对照 / 换引擎重译</strong>。</li>
+        <li>右侧对照清单支持<strong>一键复制全部译文 / 中英对照 / 换引擎重译</strong>；使用百度图片翻译时还会直接返回<strong>去字重绘后的整张翻译图</strong>并支持一键下载。</li>
       </ul>
     </section>
 
     <section class="card">
-      <h2>三、免费引擎与 API Key 配置（点插件右上角「设置」）</h2>
+      <h2>三、引擎说明</h2>
       <ul>
-        <li><strong>文字翻译</strong>：默认 <strong>Google 免费翻译</strong>（无需 Key）；也可切换为 <strong>自定义大模型 API</strong>（内置硅基流动、Gemini、阿里云百炼、智谱、DeepSeek、OpenAI 预设）。</li>
-        <li><strong>识图方案 A：OCR.space 免费引擎（默认）</strong>：内置公共测试 Key，建议免费申请个人 Key（每月 25,000 次免费）：<a href="https://ocr.space/ocrapi/freekey" target="_blank">https://ocr.space/ocrapi/freekey</a>。<br/>提示：识别英文图选「自动识别/英语」，识别 1688/淘宝中文详情图请把 OCR 语言改为 <strong>简体中文</strong>。</li>
-        <li><strong>识图方案 B：视觉大模型 VLM（复杂电商海报推荐）</strong>：推荐在设置页选择 <strong>硅基流动 Qwen2.5-VL</strong>、<strong>智谱 glm-4v-flash（免费）</strong> 或 <strong>Google Gemini 2.5 Flash（免费层）</strong>，对艺术字、斜体海报识别极强。</li>
+        <li><strong>文字翻译引擎（3 种）</strong>：
+          <br/>① <strong>Chrome 本地离线翻译（免外网/零配置）</strong>：Chrome 138+ 内置本地离线模型，不联网不限流；首次在设置页点测试自动下载语言包（如提示未开启，访问 <code>chrome://flags/#translation-api</code> 设为 Enabled 重启即可）。
+          <br/>② <strong>Google 免费翻译</strong>：适合有外网环境的电脑，无需密钥。
+          <br/>③ <strong>百度翻译开放平台（国内直连/月免 100 万字）</strong>：纯国内秒翻，配置步骤见下方第四节。
+        </li>
+        <li style="margin-top:8px;"><strong>识图翻译引擎（2 种）</strong>：
+          <br/>① <strong>OCR.space 免费</strong>：内置公共测试 Key，建议免费申请个人 Key（每月 25,000 次）：<a href="https://ocr.space/ocrapi/freekey" target="_blank">https://ocr.space/ocrapi/freekey</a>（识别中文详情图请在设置页将 OCR 语言切为「简体中文」）。
+          <br/>② <strong>百度图片翻译（国内直连/复用百度 Key）</strong>：与百度文字翻译共用一套密钥，直接返回重绘译图，配置步骤见下方第四节。
+        </li>
       </ul>
     </section>
 
     <section class="card">
-      <h2>四、常见问题</h2>
+      <h2>四、百度翻译与百度图片翻译密钥配置步骤（国内免翻墙推荐）</h2>
+      <p style="font-size:13.5px;color:#475569;margin-bottom:12px;">
+        只需申请 <strong>1 套百度密钥</strong>，即可同时开启「百度文字翻译」和「百度图片翻译」，无需重复注册：
+      </p>
+
+      <div class="step-box">
+        <div class="step-title">第 1 步：登录并实名认证</div>
+        <ol>
+          <li>打开百度翻译开放平台：<a href="https://fanyi-api.baidu.com/" target="_blank">https://fanyi-api.baidu.com/</a>，使用百度账号登录。</li>
+          <li>按提示完成 <strong>个人实名认证</strong>（或企业认证），认证后通用文本翻译享有 <strong>每月 100 万字符免费额度</strong>。</li>
+        </ol>
+      </div>
+
+      <div class="step-box">
+        <div class="step-title">第 2 步：开通服务（文字 + 图片）</div>
+        <ol>
+          <li>进入控制台：<a href="https://fanyi-api.baidu.com/manage/developer" target="_blank">https://fanyi-api.baidu.com/manage/developer</a>。</li>
+          <li>开通 <strong>「通用文本翻译」</strong>（网页整页与划词翻译使用）。</li>
+          <li>如需百度图片翻译，在同一个账号下再开通 <strong>「图片翻译」</strong> 服务（共用同一套 APP ID 与密钥）。</li>
+        </ol>
+      </div>
+
+      <div class="step-box">
+        <div class="step-title">第 3 步：复制 APP ID 与密钥</div>
+        <ol>
+          <li>在「开发者信息」页面最下方找到并复制 <code>APP ID</code>（纯数字）与 <code>密钥 (Secret Key)</code>。</li>
+          <li><strong>注意</strong>：控制台里的「IP 白名单」请保持留空（不要开启限制），避免换网络时报 <code>58000</code> 错误。</li>
+        </ol>
+      </div>
+
+      <div class="step-box">
+        <div class="step-title">第 4 步：填入插件并验证保存</div>
+        <ol>
+          <li>点浏览器右上角 <strong>微光跨店助手</strong> → 点右上角 <strong>「设置」</strong>。</li>
+          <li>文字翻译引擎选 <strong>「百度翻译开放平台」</strong> → 粘贴 <code>APP ID</code> 和 <code>密钥</code> → 点 <strong>「测试文字翻译连接」</strong> 确认绿色通过。</li>
+          <li>（如需百度图片翻译）下方识图引擎选 <strong>「百度图片翻译」</strong>（会自动复用上方已填的百度密钥，无需重填）→ 点 <strong>「生成测试图并验证识图翻译」</strong>。</li>
+          <li>点击页面最底部蓝色 <strong>「保存配置」</strong> 按钮即刻生效！</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>五、常见问题</h2>
       <table>
-        <tr><th>提示 Google 限流 (429)</th><td>当前代理/VPN 共享出口 IP 请求过多。请切换代理节点、稍等 1 分钟，或在设置页切到自定义大模型 API。</td></tr>
-        <tr><th>中文图 OCR 识别乱码</th><td>打开插件「设置」，将 OCR.space 语言切换为「简体中文」保存，或直接使用「视觉大模型 VLM」引擎。</td></tr>
-        <tr><th>提示无法连接当前页面</th><td>浏览器内置页（<code>chrome://</code>）和 Chrome 商店不允许插件运行；普通电商页面刷新一下即可正常使用。</td></tr>
+        <tr><th>Chrome 本地离线翻译提示未开启</th><td>请升级 Chrome 至 138+，或在地址栏输入 <code>chrome://flags/#translation-api</code> 设为 <strong>Enabled</strong> 后重启浏览器。</td></tr>
+        <tr><th>百度报 54001 / 52003</th><td>请检查设置页中的 <code>APP ID</code> 和 <code>密钥</code> 是否完整、前后不要有多余空格。</td></tr>
+        <tr><th>百度图片翻译报 58002</th><td>表示仅开通了文字翻译，请前往百度翻译控制台同一账号下开通 <strong>「图片翻译」</strong> 服务。</td></tr>
+        <tr><th>百度报 58000 客户端 IP 非法</th><td>请在百度翻译控制台清空/关闭 IP 白名单限制。</td></tr>
+        <tr><th>中文图 OCR.space 识别乱码</th><td>请在插件「设置」中把 OCR.space 语言切换为「简体中文」保存，或改用「百度图片翻译」。</td></tr>
       </table>
     </section>
   </div>
@@ -164,7 +228,6 @@ cpSync(distDir, resolve(stagingDir, 'extension'), { recursive: true });
 cpSync(resolve(root, 'docs/使用说明.md'), resolve(stagingDir, 'README.md'));
 writeFileSync(resolve(stagingDir, 'USER_GUIDE.html'), buildHtmlManual(version), 'utf8');
 
-// Create zip archive using macOS/Linux system zip
 execFileSync('zip', ['-r', '-q', zipPath, bundleDirName], { cwd: releaseRoot });
 
 const sizeKB = (statSync(zipPath).size / 1024).toFixed(1);
